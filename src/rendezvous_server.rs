@@ -1408,10 +1408,26 @@ impl RendezvousServer {
             .await??;
             let (a, mut b) = ws_stream.split();
             sink = Some(Sink::Ws(a));
-            while let Ok(Some(Ok(msg))) = timeout(30_000, b.next()).await {
-                if let tungstenite::Message::Binary(bytes) = msg {
-                    if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
-                        break;
+            // A WebSocket mediator stays open for the whole session and may be idle for far
+            // longer than a request/response TCP connection, so keep it alive instead of
+            // dropping it after 30s: the client echoes an empty frame back (see the
+            // "heartbeat" branch in its start_tcp loop).
+            let mut heartbeat = interval(Duration::from_secs(20));
+            loop {
+                tokio::select! {
+                    msg = timeout(120_000, b.next()) => {
+                        match msg {
+                            Ok(Some(Ok(tungstenite::Message::Binary(bytes)))) => {
+                                if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
+                                    break;
+                                }
+                            }
+                            Ok(Some(Ok(_))) => {}
+                            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+                        }
+                    }
+                    _ = heartbeat.tick() => {
+                        Self::send_to_sink(&mut sink, RendezvousMessage::new()).await;
                     }
                 }
             }
