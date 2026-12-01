@@ -947,6 +947,12 @@ impl RendezvousServer {
                 let r = peer.read().await;
                 (r.last_reg_time.elapsed().as_millis() as i64, r.socket_addr)
             };
+            log::debug!(
+                "punch hole diagnostics: peer_v6={} req_v6={} ws_forwarded_ip={}",
+                peer_addr.is_ipv6(),
+                !ph.socket_addr_v6.is_empty(),
+                addr.ip()
+            );
             if elapsed >= REG_TIMEOUT {
                 let mut msg_out = RendezvousMessage::new();
                 msg_out.set_punch_hole_response(PunchHoleResponse {
