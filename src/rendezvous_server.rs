@@ -680,14 +680,12 @@ impl RendezvousServer {
                     msg_out.set_test_nat_response(res);
                     Self::send_to_sink(sink, msg_out).await;
                 }
-                Some(rendezvous_message::Union::RegisterPk(_)) => {
-                    let res = register_pk_response::Result::NOT_SUPPORT;
-                    let mut msg_out = RendezvousMessage::new();
-                    msg_out.set_register_pk_response(RegisterPkResponse {
-                        result: res.into(),
-                        ..Default::default()
-                    });
-                    Self::send_to_sink(sink, msg_out).await;
+                Some(rendezvous_message::Union::RegisterPk(rk)) => {
+                    if let Some(msg_out) = self.handle_register_pk_tcp(rk, addr).await {
+                        Self::send_to_sink(sink, msg_out).await;
+                    }
+                    // The mediator keeps using this connection once registration succeeds.
+                    return true;
                 }
                 _ => {}
             }
@@ -773,6 +771,56 @@ impl RendezvousServer {
             self.send_to_tcp(msg_out, addr_a).await;
         }
         Ok(())
+    }
+
+    // OSS answers RegisterPk only over UDP. In a WebSocket-only deployment there is no UDP
+    // path, so the client is told NOT_SUPPORT, the connection is dropped, and it retries
+    // forever ("正在接入 RustDesk 网络"). Handle it on the TCP/WS side as well.
+    async fn handle_register_pk_tcp(
+        &mut self,
+        rk: RegisterPk,
+        addr: SocketAddr,
+    ) -> Option<RendezvousMessage> {
+        if rk.uuid.is_empty() || rk.pk.is_empty() {
+            return None;
+        }
+        let id = rk.id;
+        let ip = addr.ip().to_string();
+        let mut respond = |result: register_pk_response::Result| {
+            let mut msg_out = RendezvousMessage::new();
+            msg_out.set_register_pk_response(RegisterPkResponse {
+                result: result.into(),
+                ..Default::default()
+            });
+            msg_out
+        };
+        if id.len() < 6 || id.len() > MAX_PEER_ID_LEN {
+            return Some(respond(UUID_MISMATCH));
+        }
+        if !self.check_ip_blocker(&ip, &id).await {
+            return Some(respond(TOO_FREQUENT));
+        }
+        let peer = self.pm.get_or(&id).await;
+        {
+            let peer_r = peer.read().await;
+            if !peer_r.uuid.is_empty()
+                && (peer_r.uuid != rk.uuid || (peer_r.info.ip != ip && peer_r.pk != rk.pk))
+            {
+                drop(peer_r);
+                return Some(respond(UUID_MISMATCH));
+            }
+        }
+        let mut req_pk = peer.read().await.reg_pk;
+        if req_pk.1.elapsed().as_secs() > 6 {
+            req_pk.0 = 0;
+        } else if req_pk.0 > 2 {
+            return Some(respond(TOO_FREQUENT));
+        }
+        req_pk.0 += 1;
+        req_pk.1 = Instant::now();
+        peer.write().await.reg_pk = req_pk;
+        self.pm.update_pk(id, peer, addr, rk.uuid, rk.pk, ip).await;
+        Some(respond(register_pk_response::Result::OK))
     }
 
     // Relay a WebRTC ICE candidate to its peer: the controller addresses the peer by id,
