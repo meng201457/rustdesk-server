@@ -1,0 +1,59 @@
+name: build-webrtc
+
+on:
+  push:
+    branches:
+      - feat/webrtc-signaling
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux-amd64:
+    name: hbbs/hbbr (linux x86_64, musl static)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The pinned hbb_common predates the WebRTC signaling fields, and bumping the
+      # submodule would pull in an unrelated API refactor, so patch the proto only.
+      - name: Apply WebRTC proto patch to hbb_common
+        run: git -C libs/hbb_common apply --verbose "$GITHUB_WORKSPACE/patches/hbb_common-webrtc-proto.patch"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build
+        run: cross build --release --target x86_64-unknown-linux-musl --bins
+
+      - name: Collect binaries
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/hbbs dist/
+          cp target/x86_64-unknown-linux-musl/release/hbbr dist/
+          cp target/x86_64-unknown-linux-musl/release/rustdesk-utils dist/
+          chmod +x dist/*
+          ls -l dist
+          file dist/*
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-server-webrtc-x86_64-musl
+          path: dist/*
+          if-no-files-found: error

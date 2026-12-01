@@ -61,6 +61,23 @@ type RelayServers = Vec<String>;
 const CHECK_RELAY_TIMEOUT: u64 = 3_000;
 static ALWAYS_USE_RELAY: AtomicBool = AtomicBool::new(false);
 const MAX_RELAY_UUID_LEN: usize = 128;
+// WebRTC signaling limits, matching RustDesk Server Pro so clients behave the same on OSS.
+const MAX_WEBRTC_SDP_LEN: usize = 8192;
+const MAX_WEBRTC_ICE_LEN: usize = 2048;
+
+// Pro drops an oversized SDP instead of forwarding it; do the same here.
+fn bounded_webrtc_sdp(kind: &str, sdp: &str) -> String {
+    if sdp.len() > MAX_WEBRTC_SDP_LEN {
+        log::warn!(
+            "drop oversized WebRTC {} ({} bytes, limit {})",
+            kind,
+            sdp.len(),
+            MAX_WEBRTC_SDP_LEN
+        );
+        return String::new();
+    }
+    sdp.to_owned()
+}
 
 // The peer sends this uuid to whatever relay_server names, so keep control bytes out of it.
 fn validate_relay_uuid(value: &str) -> Result<(), &'static str> {
@@ -637,6 +654,11 @@ impl RendezvousServer {
                     msg_out.set_relay_response(rr);
                     allow_err!(self.send_to_tcp_sync(msg_out, addr_b).await);
                 }
+                Some(rendezvous_message::Union::IceCandidate(ice)) => {
+                    // Candidates trickle over a dedicated connection, so keep it open.
+                    self.handle_ice_candidate(ice).await;
+                    return true;
+                }
                 Some(rendezvous_message::Union::PunchHoleSent(phs)) => {
                     allow_err!(self.handle_hole_sent(phs, addr, None).await);
                 }
@@ -733,10 +755,12 @@ impl RendezvousServer {
             &addr
         );
         let mut msg_out = RendezvousMessage::new();
+        let webrtc_sdp_answer = bounded_webrtc_sdp("answer", &phs.webrtc_sdp_answer);
         let mut p = PunchHoleResponse {
             socket_addr: AddrMangle::encode(addr).into(),
             pk: self.get_pk(&phs.version, phs.id).await,
             relay_server: phs.relay_server.clone(),
+            webrtc_sdp_answer,
             ..Default::default()
         };
         if let Ok(t) = phs.nat_type.enum_value() {
@@ -749,6 +773,38 @@ impl RendezvousServer {
             self.send_to_tcp(msg_out, addr_a).await;
         }
         Ok(())
+    }
+
+    // Relay a WebRTC ICE candidate to its peer: the controller addresses the peer by id,
+    // the controlled side by the mangled socket addr it was given in the punch hole.
+    async fn handle_ice_candidate(&mut self, ice: IceCandidate) {
+        if ice.candidate.is_empty() || ice.session_key.is_empty() {
+            return;
+        }
+        if ice.candidate.len() > MAX_WEBRTC_ICE_LEN {
+            log::warn!(
+                "drop oversized WebRTC ICE candidate ({} bytes, limit {})",
+                ice.candidate.len(),
+                MAX_WEBRTC_ICE_LEN
+            );
+            return;
+        }
+        let addr = if !ice.id.is_empty() {
+            match self.pm.get_in_memory(&ice.id).await {
+                Some(peer) => Some(peer.read().await.socket_addr),
+                None => None,
+            }
+        } else if !ice.socket_addr.is_empty() {
+            Some(AddrMangle::decode(&ice.socket_addr))
+        } else {
+            None
+        };
+        let Some(addr) = addr else {
+            return;
+        };
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_ice_candidate(ice);
+        self.tx.send(Data::Msg(msg_out.into(), addr)).ok();
     }
 
     #[inline]
@@ -792,6 +848,7 @@ impl RendezvousServer {
         ws: bool,
     ) -> ResultType<(RendezvousMessage, Option<SocketAddr>)> {
         let mut ph = ph;
+        let webrtc_sdp_offer = bounded_webrtc_sdp("offer", &ph.webrtc_sdp_offer);
         if !key.is_empty() && ph.licence_key != key {
             log::warn!("Authentication failed from {} for peer {} - invalid key", addr, ph.id);
             let mut msg_out = RendezvousMessage::new();
@@ -872,6 +929,7 @@ impl RendezvousServer {
                     socket_addr,
                     nat_type: ph.nat_type,
                     relay_server,
+                    webrtc_sdp_offer,
                     ..Default::default()
                 });
             }
