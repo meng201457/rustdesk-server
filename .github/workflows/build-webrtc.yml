@@ -14,7 +14,7 @@ env:
 
 jobs:
   build-linux-amd64:
-    name: hbbs/hbbr (linux x86_64, musl static)
+    name: hbbs/hbbr (linux x86_64)
     runs-on: ubuntu-22.04
 
     steps:
@@ -28,32 +28,40 @@ jobs:
       - name: Apply WebRTC proto patch to hbb_common
         run: git -C libs/hbb_common apply --verbose "$GITHUB_WORKSPACE/patches/hbb_common-webrtc-proto.patch"
 
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             pkg-config libssl-dev cmake clang libclang-dev
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
 
-      - name: Install cross
-        uses: taiki-e/install-action@v2
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
         with:
-          tool: cross
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build
-        run: cross build --release --target x86_64-unknown-linux-musl --bins
+        run: cargo build --release --bins
 
       - name: Collect binaries
         run: |
           mkdir -p dist
-          cp target/x86_64-unknown-linux-musl/release/hbbs dist/
-          cp target/x86_64-unknown-linux-musl/release/hbbr dist/
-          cp target/x86_64-unknown-linux-musl/release/rustdesk-utils dist/
+          cp target/release/hbbs dist/
+          cp target/release/hbbr dist/
+          cp target/release/rustdesk-utils dist/
+          strip dist/* || true
           chmod +x dist/*
           ls -l dist
-          file dist/*
+          file dist/* || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rustdesk-server-webrtc-x86_64-musl
+          name: rustdesk-server-webrtc-linux-x86_64
           path: dist/*
           if-no-files-found: error
