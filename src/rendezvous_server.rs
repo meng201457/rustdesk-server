@@ -599,6 +599,30 @@ impl RendezvousServer {
     ) -> bool {
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
             match msg_in.union {
+                Some(rendezvous_message::Union::RegisterPeer(rp)) => {
+                    // OSS registers peers only over UDP. A WebSocket-only deployment has no
+                    // UDP path, so the client's online registration arrives here instead.
+                    if !rp.id.is_empty() && rp.id.len() <= MAX_PEER_ID_LEN {
+                        let peer = self.pm.get_or(&rp.id).await;
+                        let request_pk = {
+                            let mut p = peer.write().await;
+                            let ip = addr.ip().to_string();
+                            let request_pk = p.pk.is_empty()
+                                || (p.info.ip != ip && !p.socket_addr.ip().is_loopback());
+                            p.socket_addr = addr;
+                            p.info.ip = ip;
+                            p.last_reg_time = Instant::now();
+                            request_pk
+                        };
+                        let mut msg_out = RendezvousMessage::new();
+                        msg_out.set_register_peer_response(RegisterPeerResponse {
+                            request_pk,
+                            ..Default::default()
+                        });
+                        Self::send_to_sink(sink, msg_out).await;
+                    }
+                    return true;
+                }
                 Some(rendezvous_message::Union::PunchHoleRequest(ph)) => {
                     // there maybe several attempt, so sink can be none
                     if let Some(sink) = sink.take() {
@@ -687,7 +711,11 @@ impl RendezvousServer {
                     // The mediator keeps using this connection once registration succeeds.
                     return true;
                 }
-                _ => {}
+                // Empty frames are keep-alive echoes; unknown messages may come from a newer
+                // client. Neither should tear down a session that may carry punch requests.
+                _ => {
+                    return true;
+                }
             }
         }
         false
