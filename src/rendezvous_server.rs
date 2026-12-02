@@ -781,6 +781,12 @@ impl RendezvousServer {
             &addr
         );
         let mut msg_out = RendezvousMessage::new();
+        log::debug!(
+            "webrtc: answer from {} for {} = {} bytes",
+            addr,
+            phs.id,
+            phs.webrtc_sdp_answer.len()
+        );
         let webrtc_sdp_answer = bounded_webrtc_sdp("answer", &phs.webrtc_sdp_answer);
         let mut p = PunchHoleResponse {
             socket_addr: AddrMangle::encode(addr).into(),
@@ -855,6 +861,12 @@ impl RendezvousServer {
     // Relay a WebRTC ICE candidate to its peer: the controller addresses the peer by id,
     // the controlled side by the mangled socket addr it was given in the punch hole.
     async fn handle_ice_candidate(&mut self, ice: IceCandidate) {
+        log::debug!(
+            "webrtc: ice candidate id={:?} key={} cand={} bytes",
+            ice.id,
+            ice.session_key.len(),
+            ice.candidate.len()
+        );
         if ice.candidate.is_empty() || ice.session_key.is_empty() {
             return;
         }
@@ -926,6 +938,12 @@ impl RendezvousServer {
         ws: bool,
     ) -> ResultType<(RendezvousMessage, Option<SocketAddr>)> {
         let mut ph = ph;
+        log::debug!(
+            "webrtc: offer from {} for {} = {} bytes",
+            addr,
+            ph.id,
+            ph.webrtc_sdp_offer.len()
+        );
         let webrtc_sdp_offer = bounded_webrtc_sdp("offer", &ph.webrtc_sdp_offer);
         if !key.is_empty() && ph.licence_key != key {
             log::warn!("Authentication failed from {} for peer {} - invalid key", addr, ph.id);
