@@ -939,10 +939,15 @@ impl RendezvousServer {
     ) -> ResultType<(RendezvousMessage, Option<SocketAddr>)> {
         let mut ph = ph;
         log::debug!(
-            "webrtc: offer from {} for {} = {} bytes",
+            "webrtc: offer from {} for {} = {} bytes | version={} force_relay={} nat_type={:?} conn_type={:?} udp_port={}",
             addr,
             ph.id,
-            ph.webrtc_sdp_offer.len()
+            ph.webrtc_sdp_offer.len(),
+            ph.version,
+            ph.force_relay,
+            ph.nat_type,
+            ph.conn_type,
+            ph.udp_port
         );
         let webrtc_sdp_offer = bounded_webrtc_sdp("offer", &ph.webrtc_sdp_offer);
         if !key.is_empty() && ph.licence_key != key {
